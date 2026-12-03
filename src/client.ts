@@ -283,11 +283,14 @@ export class SpicrawlClient {
     try {
       return JSON.parse(text) as Record<string, unknown>;
     } catch (cause) {
-      throw new SpicrawlError("Spicrawl API returned a body that is not JSON.", {
-        status: resp.status,
-        requestId: resp.headers.get("x-request-id") ?? undefined,
-        cause,
-      });
+      throw new SpicrawlError(
+        "Spicrawl API returned a body that is not JSON.",
+        {
+          status: resp.status,
+          requestId: resp.headers.get("x-request-id") ?? undefined,
+          cause,
+        },
+      );
     }
   }
 

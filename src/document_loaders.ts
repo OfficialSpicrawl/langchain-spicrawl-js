@@ -137,7 +137,12 @@ function toJobDocument(job: JobPosting, includeDescription: boolean): Document {
   const metadata: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(job)) {
     // The description goes in pageContent, so it is not repeated in metadata.
-    if (key === "people" || key === "contact_lookup_source" || key === "description") continue;
+    if (
+      key === "people" ||
+      key === "contact_lookup_source" ||
+      key === "description"
+    )
+      continue;
     if (value !== undefined && value !== null) metadata[key] = value;
   }
   return new Document({

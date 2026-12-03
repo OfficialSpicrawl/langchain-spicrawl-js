@@ -564,7 +564,10 @@ describe("SpicrawlJobsLoader", () => {
   });
 
   it("load throws the daily limit and returns nothing", async () => {
-    mockFetch(ok([JOB], "c2"), problem("ERR::LIMIT::DAILY_LIMIT_EXCEEDED", 429));
+    mockFetch(
+      ok([JOB], "c2"),
+      problem("ERR::LIMIT::DAILY_LIMIT_EXCEEDED", 429),
+    );
     await expect(
       new SpicrawlJobsLoader({ title: "designer", maxPages: 2 }).load(),
     ).rejects.toThrow("DAILY_LIMIT_EXCEEDED");

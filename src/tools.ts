@@ -101,14 +101,13 @@ const jobSearchSchema = z.object({
     .string()
     .optional()
     .describe("Country name or code, or a city, e.g. 'Germany' or 'Berlin'."),
-  country: z
-    .string()
-    .optional()
-    .describe("ISO 3166-1 alpha-2 country code."),
+  country: z.string().optional().describe("ISO 3166-1 alpha-2 country code."),
   workplace: z
     .array(z.enum(["remote", "hybrid", "onsite"]))
     .optional()
-    .describe('Work arrangement. Remote or work-from-home jobs are ["remote"].'),
+    .describe(
+      'Work arrangement. Remote or work-from-home jobs are ["remote"].',
+    ),
   posted_within: z
     .string()
     .optional()
@@ -142,7 +141,9 @@ const jobSearchSchema = z.object({
     .min(1)
     .max(50)
     .optional()
-    .describe("Postings per call, 1 to 50. Use 50 for 'find 50 jobs'. Defaults to 25."),
+    .describe(
+      "Postings per call, 1 to 50. Use 50 for 'find 50 jobs'. Defaults to 25.",
+    ),
   cursor: z
     .string()
     .optional()
@@ -152,7 +153,13 @@ const jobSearchSchema = z.object({
 /** One line per posting, then `next_cursor` and the credits used. */
 function jobsText(result: JobSearchResult): string {
   const lines = (result.jobs ?? []).map((job) =>
-    [job.title, job.company, job.location, job.workplace, job.apply_url ?? job.url]
+    [
+      job.title,
+      job.company,
+      job.location,
+      job.workplace,
+      job.apply_url ?? job.url,
+    ]
       .map((p) => (p ? String(p) : "-"))
       .join(" \u2014 "),
   );
