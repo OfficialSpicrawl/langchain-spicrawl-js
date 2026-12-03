@@ -9,6 +9,23 @@ const MAX_RETRY_WAIT_S = 30;
 /** Extra `POST /v1/scrape` fields, e.g. `{ js_render: true, wait_for: ".plans" }`. */
 export type ScrapeOptions = Record<string, unknown>;
 
+/** Search fields for `POST /v1/jobs/search`, e.g. `{ title: "designer", workplace: ["remote"] }`. */
+export type JobSearchParams = Record<string, unknown>;
+
+/** One job posting as the API returns it (`people` and `contact_lookup_source` included). */
+export type JobPosting = Record<string, unknown>;
+
+export interface JobSearchResult {
+  jobs: JobPosting[];
+  next_cursor?: string;
+  credits_used: number;
+  matches_without_date_filters?: boolean;
+  [key: string]: unknown;
+}
+
+/** The `POST /v1/brand` response: `url`, `final_url`, `warnings`, `hints` and the sections asked for. */
+export type BrandResult = Record<string, unknown>;
+
 export interface SpicrawlClientParams {
   /** Spicrawl API key. Defaults to the `SPICRAWL_API_KEY` environment variable. */
   apiKey?: string;
@@ -32,7 +49,7 @@ export interface ScrapeResult {
 }
 
 /**
- * A failed scrape. `code` is the API's stable error code (`ERR::FAMILY::NAME`) or one of
+ * A failed API call. `code` is the API's stable error code (`ERR::FAMILY::NAME`) or one of
  * `TARGET_STATUS` (the site answered 4xx/5xx) and `CONNECTION` (no response).
  */
 export class SpicrawlError extends Error {
@@ -158,7 +175,7 @@ function waitSeconds(
   return err.retryAfter <= MAX_RETRY_WAIT_S ? err.retryAfter : undefined;
 }
 
-/** Internal client for `POST /v1/scrape`. Use {@link SpicrawlLoader} or {@link SpicrawlScrapeTool}. */
+/** Internal client for `POST /v1/scrape`, `/v1/jobs/search` and `/v1/brand`. Use the loaders and tools. */
 export class SpicrawlClient {
   // true private field: the key never shows up in console.log, JSON.stringify or traces
   readonly #apiKey: string;
@@ -199,6 +216,78 @@ export class SpicrawlClient {
         if (wait === undefined) throw err;
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
       }
+    }
+  }
+
+  /** One page of job postings. Unset, empty-string and empty-array fields are dropped. */
+  async jobsSearch(params: JobSearchParams): Promise<JobSearchResult> {
+    return (await this.#json("/v1/jobs/search", params)) as JobSearchResult;
+  }
+
+  /** A site's brand assets. `include` limits the sections. */
+  async brand(url: string, include?: string[]): Promise<BrandResult> {
+    return this.#json("/v1/brand", { url, include });
+  }
+
+  async #json(
+    path: string,
+    fields: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const body = Object.fromEntries(
+      Object.entries(fields).filter(
+        ([, v]) =>
+          v !== undefined &&
+          v !== null &&
+          v !== "" &&
+          !(Array.isArray(v) && v.length === 0),
+      ),
+    );
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.#postJson(path, body);
+      } catch (err) {
+        const wait =
+          err instanceof SpicrawlError
+            ? waitSeconds(err, attempt, this.maxRetries)
+            : undefined;
+        if (wait === undefined) throw err;
+        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+      }
+    }
+  }
+
+  async #postJson(
+    path: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    let resp: Response;
+    try {
+      resp = await fetch(`${this.baseUrl}${path}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.#apiKey}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(this.timeout),
+      });
+    } catch (cause) {
+      throw new SpicrawlError(
+        `Could not reach Spicrawl: ${cause instanceof Error ? cause.message : String(cause)}`,
+        { code: "CONNECTION", cause },
+      );
+    }
+    const text = await resp.text();
+    if (!resp.ok) throw problem(resp.status, resp.headers, text);
+    try {
+      return JSON.parse(text) as Record<string, unknown>;
+    } catch (cause) {
+      throw new SpicrawlError("Spicrawl API returned a body that is not JSON.", {
+        status: resp.status,
+        requestId: resp.headers.get("x-request-id") ?? undefined,
+        cause,
+      });
     }
   }
 

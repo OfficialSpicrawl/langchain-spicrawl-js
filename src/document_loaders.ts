@@ -3,6 +3,8 @@ import { BaseDocumentLoader } from "@langchain/core/document_loaders/base";
 import {
   SpicrawlClient,
   SpicrawlError,
+  type JobPosting,
+  type JobSearchParams,
   type ScrapeOptions,
   type ScrapeResult,
   type SpicrawlClientParams,
@@ -87,6 +89,127 @@ export class SpicrawlLoader extends BaseDocumentLoader {
         continue;
       }
       yield doc;
+    }
+  }
+
+  async load(): Promise<Document[]> {
+    const docs: Document[] = [];
+    for await (const doc of this.lazyLoad()) docs.push(doc);
+    return docs;
+  }
+}
+
+/** Search fields for {@link SpicrawlJobsLoader}: the same as the job search tool. */
+export interface SpicrawlJobsLoaderParams extends SpicrawlClientParams {
+  /** Job title keywords (words ANDed, `"quoted phrase"`, `-exclude`). */
+  title?: string;
+  /** Country name or code, or a city. */
+  region?: string;
+  /** ISO 3166-1 alpha-2 country code. */
+  country?: string;
+  /** `remote`, `hybrid` and/or `onsite`. */
+  workplace?: ("remote" | "hybrid" | "onsite")[];
+  /** `1h` to `72h` or `1d` to `30d`. */
+  postedWithin?: string;
+  /** Skills that must all match. */
+  skills?: string[];
+  /** `intern`, `entry`, `mid`, `senior`, `lead`, `executive`. */
+  seniority?: string[];
+  /** `full_time`, `part_time`, `contract`, `internship`, `temporary`. */
+  employmentType?: string[];
+  /** `true` keeps only postings that sponsor visas. */
+  visaSponsorship?: boolean;
+  /** Minimum yearly salary. */
+  salaryMin?: number;
+  /** ISO 4217 currency of `salaryMin`. */
+  salaryCurrency?: string;
+  /** Postings per request, 1 to 50. Defaults to 25. */
+  limit?: number;
+  /** Requests to make, following `next_cursor`. Defaults to 1. */
+  maxPages?: number;
+  /** Ask the API for the posting text and add it to `pageContent`. */
+  includeDescription?: boolean;
+}
+
+function toJobDocument(job: JobPosting, includeDescription: boolean): Document {
+  const head = [job.title, job.company, job.location];
+  if (includeDescription) head.push(job.description);
+  const metadata: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(job)) {
+    // The description goes in pageContent, so it is not repeated in metadata.
+    if (key === "people" || key === "contact_lookup_source" || key === "description") continue;
+    if (value !== undefined && value !== null) metadata[key] = value;
+  }
+  return new Document({
+    pageContent: head.filter(Boolean).join("\n"),
+    metadata,
+  });
+}
+
+/**
+ * Load job postings from Spicrawl's job index as `Document`s, one per posting.
+ *
+ * ```typescript
+ * import { SpicrawlJobsLoader } from "@spicrawl/langchain";
+ *
+ * const loader = new SpicrawlJobsLoader({
+ *   title: "data engineer",
+ *   workplace: ["remote"],
+ *   postedWithin: "7d",
+ *   limit: 50,
+ *   maxPages: 3,
+ *   includeDescription: true,
+ * });
+ * const docs = await loader.load();
+ * ```
+ *
+ * Each search request costs 2 credits; `maxPages` bounds how many are made. The loader follows
+ * `next_cursor` and stops early when the index has no more. The API needs `title` or at least
+ * one filter.
+ *
+ * `pageContent` is the title, company and location, one per line, plus the description when
+ * `includeDescription` is set. `metadata` holds the posting's fields (`id`, `platform`,
+ * `company`, `apply_url`, `workplace`, `skills`, `salary`, `posted_at`, ...) and never the
+ * contact fields.
+ */
+export class SpicrawlJobsLoader extends BaseDocumentLoader {
+  readonly search: JobSearchParams;
+  readonly maxPages: number;
+  readonly includeDescription: boolean;
+  readonly #client: SpicrawlClient;
+
+  constructor(params: SpicrawlJobsLoaderParams = {}) {
+    super();
+    this.includeDescription = params.includeDescription ?? false;
+    this.maxPages = Math.max(1, params.maxPages ?? 1);
+    this.search = {
+      title: params.title,
+      region: params.region,
+      country: params.country,
+      workplace: params.workplace,
+      posted_within: params.postedWithin,
+      skills: params.skills,
+      seniority: params.seniority,
+      employment_type: params.employmentType,
+      visa_sponsorship: params.visaSponsorship,
+      salary_min: params.salaryMin,
+      salary_currency: params.salaryCurrency,
+      limit: params.limit ?? 25,
+      include_description: this.includeDescription,
+    };
+    this.#client = new SpicrawlClient(params);
+  }
+
+  /** Yield one `Document` per posting, following `next_cursor` up to `maxPages`. */
+  async *lazyLoad(): AsyncGenerator<Document> {
+    let cursor: string | undefined;
+    for (let page = 0; page < this.maxPages; page += 1) {
+      const result = await this.#client.jobsSearch({ ...this.search, cursor });
+      for (const job of result.jobs ?? []) {
+        yield toJobDocument(job, this.includeDescription);
+      }
+      cursor = result.next_cursor;
+      if (!cursor) return;
     }
   }
 
