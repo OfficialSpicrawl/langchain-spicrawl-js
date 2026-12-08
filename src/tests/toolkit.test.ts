@@ -3,15 +3,19 @@ import { SpicrawlToolkit } from "../index.js";
 import { mockFetch, sentBody } from "./helpers.js";
 
 const API = "https://api.spicrawl.com/v1";
-const GUARDED = [
+const DESTRUCTIVE = [
+  "spicrawl_crawl_cancel",
   "spicrawl_batch_cancel",
   "spicrawl_monitor_delete",
-  "spicrawl_webhook_create",
   "spicrawl_webhook_delete",
   "spicrawl_webhook_rotate_secret",
-  "spicrawl_session_context",
   "spicrawl_session_release",
   "spicrawl_session_delete",
+];
+const SECRETS = [
+  "spicrawl_session_context",
+  "spicrawl_webhook_create",
+  "spicrawl_webhook_rotate_secret",
 ];
 
 function ok(body: string, headers: Record<string, string> = {}): Response {
@@ -22,7 +26,10 @@ function ok(body: string, headers: Record<string, string> = {}): Response {
 }
 
 function run(name: string, args: Record<string, unknown>) {
-  const tools = new SpicrawlToolkit({ includeDestructive: true }).getTools();
+  const tools = new SpicrawlToolkit({
+    includeDestructive: true,
+    includeSecrets: true,
+  }).getTools();
   return tools.find((t) => t.name === name)!.invoke(args);
 }
 
@@ -36,13 +43,40 @@ afterEach(() => {
 });
 
 describe("SpicrawlToolkit", () => {
-  it("leaves guarded tools out unless asked", () => {
-    const names = (includeDestructive: boolean) =>
-      new SpicrawlToolkit({ includeDestructive }).getTools().map((t) => t.name);
-    const all = names(true);
-    expect(all).toHaveLength(46);
-    expect(new Set(all).size).toBe(46);
-    expect(names(false)).toEqual(all.filter((n) => !GUARDED.includes(n)));
+  it("splits destructive and secret-returning tools", () => {
+    const names = (includeDestructive: boolean, includeSecrets: boolean) =>
+      new SpicrawlToolkit({ includeDestructive, includeSecrets })
+        .getTools()
+        .map((t) => t.name);
+    const all = names(true, true);
+    expect(all).toHaveLength(50);
+    expect(new Set(all).size).toBe(50);
+    expect(all).not.toContain("spicrawl_crawl");
+    const without = (list: string[]) => all.filter((n) => !list.includes(n));
+    expect(names(false, false)).toEqual(without([...DESTRUCTIVE, ...SECRETS]));
+    expect(names(false, false)).toContain("spicrawl_browser_connect_url");
+    expect(names(true, false)).toEqual(without(SECRETS));
+    expect(names(false, true)).toEqual(without(DESTRUCTIVE));
+  });
+
+  it("puts page settings of a crawl in scrape_options", async () => {
+    const spy = mockFetch(ok('{"id":"c"}'));
+    await run("spicrawl_crawl_start", {
+      url: "https://example.com",
+      limit: 5,
+      render: true,
+    });
+    expect(sentBody(spy)).toEqual({
+      url: "https://example.com",
+      limit: 5,
+      scrape_options: { js_render: true },
+    });
+  });
+
+  it("cuts long crawl pages", async () => {
+    mockFetch(ok(JSON.stringify({ data: [{ content: "x".repeat(20_001) }] })));
+    const out = await run("spicrawl_crawl_pages", { crawl_id: "c" });
+    expect(JSON.parse(out).data[0].content_truncated).toBe(true);
   });
 
   it("reads batch results as JSON Lines with the header cursor", async () => {
@@ -57,7 +91,7 @@ describe("SpicrawlToolkit", () => {
       next_cursor: "31",
       results: [{ seq: 0 }, { seq: 1 }],
     });
-    expect(spy.mock.calls[0][0]).toBe(`${API}/batch/j/results?limit=20`);
+    expect(spy.mock.calls[0][0]).toBe(`${API}/batch/j/results`);
   });
 
   it("submits a batch with the API field names", async () => {

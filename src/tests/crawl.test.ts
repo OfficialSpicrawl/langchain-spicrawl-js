@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe("SpicrawlMapTool", () => {
-  it("sends a bounded limit and lists the URLs", async () => {
+  it("sends render as js_render and lists the URLs", async () => {
     const spy = mockFetch(
       ok({
         links: [{ url: "https://example.com/" }],
@@ -57,17 +57,23 @@ describe("SpicrawlMapTool", () => {
     );
     const tool = new SpicrawlMapTool();
     expect(tool.name).toBe("spicrawl_map");
-    const out = await tool.invoke({ url: "https://example.com" });
-    expect(sentBody(spy)).toEqual({ url: "https://example.com", limit: 100 });
+    const out = await tool.invoke({
+      url: "https://example.com",
+      render: true,
+    });
+    expect(sentBody(spy)).toEqual({
+      url: "https://example.com",
+      js_render: true,
+    });
     expect(spy.mock.calls[0][0]).toBe(`${API}/map`);
     expect(out).toContain("showing 1 of 7 URLs");
     expect(out).toContain("credits used: 2");
   });
 
-  it("rejects a limit above 1000 before any request", async () => {
+  it("rejects a limit above 10000 before any request", async () => {
     const spy = mockFetch(ok({}));
     await expect(
-      new SpicrawlMapTool().invoke({ url: "https://a.com", limit: 1001 }),
+      new SpicrawlMapTool().invoke({ url: "https://a.com", limit: 10_001 }),
     ).rejects.toThrow();
     expect(spy).not.toHaveBeenCalled();
   });

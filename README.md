@@ -212,8 +212,8 @@ A brand call renders the page in a full browser and costs 8 credits.
 
 ## Map and crawl
 
-`SpicrawlMapTool` lists a site's URLs without reading the pages. Arguments: `url`, `limit` (1 to 1000,
-default 100), `include_paths` and `exclude_paths`. Each fetch it makes (the start page, each sitemap
+`SpicrawlMapTool` lists a site's URLs without reading the pages. Arguments: `url`, `limit` (1 to 10000,
+default 1000), `include_paths`, `exclude_paths`, `sitemap`, `allow_subdomains` and `render`. Each fetch it makes (the start page, each sitemap
 file) is billed as a scrape.
 
 `SpicrawlCrawlTool` follows a site's links and returns the pages as markdown. Arguments: `url`,
@@ -266,7 +266,8 @@ The tool names and arguments follow the Spicrawl MCP server (`spicrawl_*`).
 
 | Area | Tools |
 |---|---|
-| Web | `spicrawl_scrape`, `spicrawl_map`, `spicrawl_crawl`, `spicrawl_brand`, `spicrawl_jobs_search` |
+| Web | `spicrawl_scrape`, `spicrawl_map`, `spicrawl_brand`, `spicrawl_jobs_search` |
+| Crawl | `spicrawl_crawl_` + `start`, `status`, `pages`, `cancel`*, `spicrawl_crawls_list` |
 | Batch | `spicrawl_batch_` + `submit`, `list`, `status`, `results`, `task_content`, `cancel`*, `retry`, `add_items`, `close` |
 | Monitors | `spicrawl_monitors_list`, `spicrawl_monitors_latest_changes`, `spicrawl_monitor_` + `get`, `create`, `update`, `delete`*, `check`, `changes`, `pages`, `review` |
 | Webhooks | `spicrawl_webhooks_list`, `spicrawl_webhook_` + `get`, `create`*, `update`, `delete`*, `test`, `rotate_secret`*, `deliveries` |
@@ -274,9 +275,10 @@ The tool names and arguments follow the Spicrawl MCP server (`spicrawl_*`).
 | Cloud browser | `spicrawl_browser_` + `connect_url`, `live_view`, `control` |
 | Usage and log | `spicrawl_usage`, `spicrawl_usage_summary`, `spicrawl_usage_reconciliation`, `spicrawl_requests_list`, `spicrawl_request_get` |
 
-Tools marked * destroy something or return a secret. They are left out unless you pass
-`includeDestructive: true`. Each output is cut to about `maxChars` (30000). The API key needs the
-scope of each feature; filter the list to give an agent less.
+Tools marked * are left out by default. `includeDestructive: true` adds the ones that delete, cancel,
+release or rotate; `includeSecrets: true` adds the ones that return a secret (`webhook_create`,
+`session_context`); `webhook_rotate_secret` needs both. The one-call `SpicrawlCrawlTool` is not in
+the toolkit. The API key needs the scope of each feature; filter the list to give an agent less.
 
 ## Cost, retries and errors
 

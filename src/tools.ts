@@ -434,16 +434,27 @@ const pathPatterns = (verb: string) =>
     .describe(`${verb} URL paths that match. '*' matches anything: '/docs/*'.`);
 
 const mapSchema = z.object({
-  url: z.string().describe("Absolute http(s) URL of the site."),
+  url: z.string().describe("The site's start URL (http or https)."),
   limit: z
     .number()
     .int()
     .min(1)
-    .max(1000)
+    .max(10_000)
     .optional()
-    .describe("Most URLs to return, 1 to 1000. Defaults to 100."),
+    .describe("Most URLs to return (default 1000)."),
   include_paths: pathPatterns("Keep only"),
   exclude_paths: pathPatterns("Drop"),
+  sitemap: z
+    .enum(["include", "skip", "only"])
+    .optional()
+    .describe(
+      "include (default) reads sitemaps and links; skip only links; only sitemaps.",
+    ),
+  allow_subdomains: z.boolean().optional().describe("Also keep subdomains."),
+  render: z
+    .boolean()
+    .optional()
+    .describe("Render the start page in a browser first (costs more)."),
 });
 
 export interface SpicrawlMapToolParams
@@ -507,8 +518,8 @@ export class SpicrawlMapTool extends StructuredTool<typeof mapSchema> {
   }
 
   protected async _call(input: z.infer<typeof mapSchema>): Promise<string> {
-    const { url, limit = 100, ...paths } = input;
-    const result = await this.#client.map(url, { ...paths, limit });
+    const { url, render, ...rest } = input;
+    const result = await this.#client.map(url, { ...rest, js_render: render });
     return mapText(result, this.maxChars);
   }
 }
