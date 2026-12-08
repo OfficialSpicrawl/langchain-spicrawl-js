@@ -12,6 +12,10 @@ optionally rendering JavaScript first. It is the TypeScript twin of the Python p
 | Tool | `SpicrawlJobSearchTool` | Let an agent search job postings (remote, region, skills, salary, ...) |
 | Tool | `SpicrawlBrandTool` | Let an agent get a site's logos, colors, fonts and social links |
 | Document loader | `SpicrawlJobsLoader` | Turn job-search results into `Document`s, one per posting |
+| Tool | `SpicrawlMapTool` | Let an agent list the URLs of a site |
+| Tool | `SpicrawlCrawlTool` | Let an agent read several pages of a site |
+| Document loader | `SpicrawlCrawlLoader` | Crawl a site into `Document`s, one per page |
+| Toolkit | `SpicrawlToolkit` | Give an agent every tool: also batch, monitors, webhooks, sessions, cloud browser, usage and request log |
 
 ## Installation
 
@@ -131,14 +135,17 @@ await tool.invoke({ url: "https://example.com" });
 // 'Example Domain\n\nThis domain is for use in documentation examples without needing permission. ...'
 ```
 
-The model sees two arguments: `url` and `js_render` (set only when the first attempt came back empty
-because the page is built by JavaScript). Everything else is fixed by you at construction:
+The model's arguments are those of the Spicrawl MCP server's scrape tool: `url`, `render`, `format`,
+`extract`, `links`, `screenshot`, `actions`, `session_id`, `method`, `body` and the rest of
+`POST /v1/scrape`. Without `render` it runs `mode=auto`, which escalates from a plain fetch to a
+browser as needed and bills the step that returned the page. Screenshots and PDFs come back as the
+`ToolMessage`'s `artifact`. You fix the rest at construction:
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `apiKey` | `$SPICRAWL_API_KEY` | Spicrawl API key. Never serialized or printed. |
 | `baseUrl` | `$SPICRAWL_BASE_URL` or `https://api.spicrawl.com` | API base URL. |
-| `scrapeOptions` | `{}` | Extra `POST /v1/scrape` fields for every call. `response_format` is always `markdown`. |
+| `scrapeOptions` | `{}` | Extra `POST /v1/scrape` fields for every call. |
 | `maxChars` | `30000` | The page is cut to this length, with a notice, before it reaches the model. |
 | `timeout` | `120000` | Milliseconds to wait for each response. |
 | `maxRetries` | `2` | Retries of errors the API marks `retryable`. |
@@ -203,12 +210,83 @@ await new SpicrawlBrandTool().invoke({ url: "https://example.com", include: ["lo
 
 A brand call renders the page in a full browser and costs 8 credits.
 
+## Map and crawl
+
+`SpicrawlMapTool` lists a site's URLs without reading the pages. Arguments: `url`, `limit` (1 to 10000,
+default 1000), `include_paths`, `exclude_paths`, `sitemap`, `allow_subdomains` and `render`. Each fetch it makes (the start page, each sitemap
+file) is billed as a scrape.
+
+`SpicrawlCrawlTool` follows a site's links and returns the pages as markdown. Arguments: `url`,
+`limit` (1 to 50, default 10), `include_paths` and `exclude_paths`. The content is cut to `maxChars`
+(30000), shared between the pages. You set `scrapeOptions`, `maxCredits` (default 100), `crawlTimeout`
+(default 300000 ms) and `pollInterval` at construction. A crawl that does not complete returns the
+pages it finished, and throws only when it finished none.
+
+```typescript
+import { SpicrawlCrawlTool, SpicrawlMapTool } from "@spicrawl/langchain";
+
+await new SpicrawlMapTool().invoke({ url: "https://example.com", include_paths: ["/docs/*"] });
+await new SpicrawlCrawlTool({ maxCredits: 50 }).invoke({ url: "https://example.com/docs", limit: 5 });
+```
+
+`SpicrawlCrawlLoader` is for indexing: it starts a crawl, waits for it and yields every fetched page.
+
+```typescript
+import { SpicrawlCrawlLoader } from "@spicrawl/langchain";
+
+const docs = await new SpicrawlCrawlLoader("https://example.com/docs", {
+  limit: 100, // default 10
+  includePaths: ["/docs/*"],
+  maxCredits: 150,
+}).load();
+console.log(docs[0].metadata.source, docs[0].metadata.title);
+```
+
+It also takes `maxDepth`, `excludePaths`, `allowSubdomains`, `sitemap`, `ignoreQueryParams`,
+`scrapeOptions`, `crawlTimeout` (default 600000 ms) and `pollInterval`. A crawl that fails, is
+cancelled or times out throws a `SpicrawlError` (`CRAWL_FAILED`, `CRAWL_CANCELLED`,
+`CRAWL_TIMED_OUT`); a timed-out crawl is cancelled first. With `continueOnFailure: true` it logs that
+and loads the finished pages. A page costs 1 credit (3 with `js_render`), `robots.txt` and
+each sitemap file 1 each. You can have 2 crawls running at once. See
+[Map and crawl](https://docs.spicrawl.com/guides/crawl).
+
+## Toolkit
+
+```typescript
+import { createAgent } from "langchain";
+import { SpicrawlToolkit } from "@spicrawl/langchain";
+
+const agent = createAgent({
+  model: "openai:gpt-4.1",
+  tools: new SpicrawlToolkit().getTools(),
+});
+```
+
+The tool names and arguments follow the Spicrawl MCP server (`spicrawl_*`).
+
+| Area | Tools |
+|---|---|
+| Web | `spicrawl_scrape`, `spicrawl_map`, `spicrawl_brand`, `spicrawl_jobs_search` |
+| Crawl | `spicrawl_crawl_` + `start`, `status`, `pages`, `cancel`*, `spicrawl_crawls_list` |
+| Batch | `spicrawl_batch_` + `submit`, `list`, `status`, `results`, `task_content`, `cancel`*, `retry`, `add_items`, `close` |
+| Monitors | `spicrawl_monitors_list`, `spicrawl_monitors_latest_changes`, `spicrawl_monitor_` + `get`, `create`, `update`, `delete`*, `check`, `changes`, `pages`, `review` |
+| Webhooks | `spicrawl_webhooks_list`, `spicrawl_webhook_` + `get`, `create`*, `update`, `delete`*, `test`, `rotate_secret`*, `deliveries` |
+| Sessions | `spicrawl_session_` + `create`, `list`, `get`, `context`*, `release`*, `delete`* |
+| Cloud browser | `spicrawl_browser_` + `connect_url`, `live_view`, `control` |
+| Usage and log | `spicrawl_usage`, `spicrawl_usage_summary`, `spicrawl_usage_reconciliation`, `spicrawl_requests_list`, `spicrawl_request_get` |
+
+Tools marked * are left out by default. `includeDestructive: true` adds the ones that delete, cancel,
+release or rotate; `includeSecrets: true` adds the ones that return a secret (`webhook_create`,
+`session_context`); `webhook_rotate_secret` needs both. The one-call `SpicrawlCrawlTool` is not in
+the toolkit. The API key needs the scope of each feature; filter the list to give an agent less.
+
 ## Cost, retries and errors
 
 - A plain fetch costs 1 credit and `js_render` costs 3. Failures cost 0. A cached result is billed at
   the price of the fetch that stored it. See [Credits](https://docs.spicrawl.com/credits).
-- Only errors the API marks `retryable` are retried, after `Retry-After`. A dropped connection is never
-  retried, because the scrape may already have run and been billed.
+- Errors the API marks `retryable` are retried, after `Retry-After`. A dropped connection on a request
+  that can bill is never retried, because it may already have run. Crawl status and page reads are
+  free, so they are also retried after a dropped connection or a bare 5xx.
 - A site that answers 4xx or 5xx (an access-denied page, a 404) throws a `SpicrawlError` with
   `code === "TARGET_STATUS"`; it is not returned as content.
 - Every `SpicrawlError` carries `code` (for example `ERR::LIMIT::RATE_LIMITED`), `status`, `retryable`

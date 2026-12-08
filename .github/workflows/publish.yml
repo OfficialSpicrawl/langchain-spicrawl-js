@@ -1,15 +1,18 @@
 name: Publish
 
-# Runs only when a version tag is pushed, e.g. v0.1.0.
+# A version bump merged to main publishes it and then tags it v<version>.
+# A version that already has its tag is skipped.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+
+concurrency: publish
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write # push the release tag
       id-token: write # npm provenance
     steps:
       - uses: actions/checkout@v4
@@ -18,10 +21,30 @@ jobs:
           node-version: 22
           cache: npm
           registry-url: https://registry.npmjs.org
-      - name: Tag must match package.json version
-        run: test "v$(node -p 'require("./package.json").version')" = "${GITHUB_REF_NAME}"
+      - name: Read the version and look for its tag
+        id: v
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then
+            echo "v$version is already released"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
       - run: npm ci
+        if: steps.v.outputs.release
       - run: npm run lint
-      - run: npm publish --provenance --access public # prepublishOnly runs typecheck, test, build
+        if: steps.v.outputs.release
+      - name: Publish unless npm already has it
+        if: steps.v.outputs.release
+        run: | # prepublishOnly runs typecheck, test, build
+          npm view "@spicrawl/langchain@$(node -p 'require("./package.json").version')" version 2>/dev/null | grep -q . ||
+            npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Tag the release
+        if: steps.v.outputs.release
+        run: |
+          git tag "${{ steps.v.outputs.tag }}"
+          git push origin "${{ steps.v.outputs.tag }}"
