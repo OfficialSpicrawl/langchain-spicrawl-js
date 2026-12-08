@@ -100,6 +100,8 @@ export interface ScrapeResult {
   engine?: string;
   cacheState?: string;
   requestId?: string;
+  /** The whole JSON answer, when the API sent its envelope. */
+  envelope?: Record<string, unknown>;
 }
 
 /**
@@ -182,20 +184,53 @@ function problem(
   );
 }
 
-function parse(url: string, status: number, headers: Headers, text: string) {
-  if (status < 200 || status >= 300) throw problem(status, headers, text);
+/** With one of these the API answers with its JSON envelope, whatever the format. */
+const ENVELOPE_KEYS = [
+  "extract",
+  "autoparse",
+  "links",
+  "screenshot",
+  "network_capture",
+];
+
+function parse(
+  url: string,
+  status: number,
+  headers: Headers,
+  text: string,
+  sent: ScrapeOptions,
+) {
+  const targetHeader = toInt(headers.get("x-target-status"));
+  // with `original_status` a successful scrape carries the site's own status
+  const relayed =
+    sent.original_status === true &&
+    headers.get("x-engine") !== null &&
+    !(headers.get("content-type") ?? "").includes("problem+json");
+  if ((status < 200 || status >= 300) && !relayed) {
+    throw problem(status, headers, text);
+  }
   let content = text;
-  let targetStatus = toInt(headers.get("x-target-status"));
-  if (
-    (headers.get("content-type") ?? "").split(";")[0].trim().endsWith("json")
-  ) {
+  let targetStatus = targetHeader;
+  let envelope: Record<string, unknown> | undefined;
+  const type = (headers.get("content-type") ?? "").split(";")[0].trim();
+  // a request body usually calls a JSON API: its raw answer is the content, not an envelope
+  const raw =
+    sent.body !== undefined &&
+    sent.response_format !== "json" &&
+    !ENVELOPE_KEYS.some((key) => sent[key]);
+  if (type.endsWith("json") && !raw) {
     // extract / links / autoparse / ... force the JSON envelope; the page is `content`.
-    const envelope = JSON.parse(text) as { content?: string; status?: number };
-    content = envelope.content ?? "";
-    targetStatus ??= envelope.status;
+    envelope = JSON.parse(text) as Record<string, unknown>;
+    content = (envelope.content as string | undefined) ?? "";
+    targetStatus ??= envelope.status as number | undefined;
   }
   const requestId = headers.get("x-request-id") ?? undefined;
-  if (targetStatus !== undefined && targetStatus >= 400) {
+  const allowed = sent.allowed_status_codes as number[] | undefined;
+  if (
+    targetStatus !== undefined &&
+    targetStatus >= 400 &&
+    !allowed?.includes(targetStatus)
+  ) {
     // HTTP 200 + X-Target-Status 403/500 is a block or error page, billed 0: not content.
     throw new SpicrawlError(
       `${url} answered HTTP ${targetStatus}; no usable content was returned.`,
@@ -211,6 +246,7 @@ function parse(url: string, status: number, headers: Headers, text: string) {
     engine: headers.get("x-engine") ?? undefined,
     cacheState: headers.get("cache-state") ?? undefined,
     requestId,
+    envelope,
   };
   return result;
 }
@@ -249,7 +285,7 @@ function waitSeconds(
   return err.retryAfter <= MAX_RETRY_WAIT_S ? err.retryAfter : undefined;
 }
 
-/** Internal client for `/v1/scrape`, `/v1/jobs/search`, `/v1/brand`, `/v1/map` and `/v1/crawl`. Use the loaders and tools. */
+/** Internal client for the Spicrawl API. Use the loaders, tools and toolkit. */
 export class SpicrawlClient {
   // true private field: the key never shows up in console.log, JSON.stringify or traces
   readonly #apiKey: string;
@@ -274,14 +310,15 @@ export class SpicrawlClient {
     this.maxRetries = Math.max(0, params.maxRetries ?? DEFAULT_MAX_RETRIES);
   }
 
-  /** Scrape `url` and return it as markdown. Throws {@link SpicrawlError}. */
+  /** Scrape `url`, as markdown unless `format` says otherwise. Throws {@link SpicrawlError}. */
   async scrape(
     url: string,
     options: ScrapeOptions = {},
+    format = "markdown",
   ): Promise<ScrapeResult> {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.#post(url, options);
+        return await this.#post(url, { ...options, response_format: format });
       } catch (err) {
         const wait =
           err instanceof SpicrawlError
@@ -387,7 +424,7 @@ export class SpicrawlClient {
     } while (cursor);
   }
 
-  /** POST `fields` as JSON, or GET when there are none. */
+  /** POST `fields` as JSON, or GET when there are none. Unset and empty fields are dropped. */
   async #json(
     path: string,
     fields?: Record<string, unknown>,
@@ -403,9 +440,31 @@ export class SpicrawlClient {
             !(Array.isArray(v) && v.length === 0),
         ),
       );
+    const method = body ? "POST" : "GET";
+    const { text, headers, status } = await this.request(method, path, body);
+    try {
+      return JSON.parse(text) as Record<string, unknown>;
+    } catch (cause) {
+      throw new SpicrawlError(
+        "Spicrawl API returned a body that is not JSON.",
+        {
+          status,
+          requestId: headers.get("x-request-id") ?? undefined,
+          cause,
+        },
+      );
+    }
+  }
+
+  /** Any other API call, as is. Retries what the API marks retryable, and failed reads. */
+  async request(
+    method: string,
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<{ text: string; headers: Headers; status: number }> {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.#request(path, body);
+        return await this.#send(method, path, body);
       } catch (err) {
         const wait =
           err instanceof SpicrawlError
@@ -413,7 +472,7 @@ export class SpicrawlClient {
                 err,
                 attempt,
                 this.maxRetries,
-                err.retryable || (!body && failedRead(err)),
+                err.retryable || (method === "GET" && failedRead(err)),
               )
             : undefined;
         if (wait === undefined) throw err;
@@ -422,15 +481,12 @@ export class SpicrawlClient {
     }
   }
 
-  async #request(
-    path: string,
-    body?: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  async #send(method: string, path: string, body?: Record<string, unknown>) {
     let resp: Response;
     let text: string;
     try {
       resp = await fetch(`${this.baseUrl}${path}`, {
-        method: body ? "POST" : "GET",
+        method,
         headers: {
           Authorization: `Bearer ${this.#apiKey}`,
           "Content-Type": "application/json",
@@ -447,18 +503,7 @@ export class SpicrawlClient {
       );
     }
     if (!resp.ok) throw problem(resp.status, resp.headers, text);
-    try {
-      return JSON.parse(text) as Record<string, unknown>;
-    } catch (cause) {
-      throw new SpicrawlError(
-        "Spicrawl API returned a body that is not JSON.",
-        {
-          status: resp.status,
-          requestId: resp.headers.get("x-request-id") ?? undefined,
-          cause,
-        },
-      );
-    }
+    return { text, headers: resp.headers, status: resp.status };
   }
 
   async #post(url: string, options: ScrapeOptions): Promise<ScrapeResult> {
@@ -471,8 +516,8 @@ export class SpicrawlClient {
           "Content-Type": "application/json",
           Accept: "text/markdown, application/json",
         },
-        // the loader and tool promise markdown, so it overrides any `response_format` option
-        body: JSON.stringify({ ...options, url, response_format: "markdown" }),
+        // `options.response_format` was set by `scrape`, over any the caller put there
+        body: JSON.stringify({ ...options, url }),
         signal: AbortSignal.timeout(this.timeout),
       });
     } catch (cause) {
@@ -481,6 +526,12 @@ export class SpicrawlClient {
         { code: "CONNECTION", cause },
       );
     }
-    return parse(url, resp.status, resp.headers, await resp.text());
+    const type = resp.headers.get("content-type") ?? "";
+    // a PDF is bytes: read as text it would be corrupted
+    const text =
+      resp.ok && type.startsWith("application/pdf")
+        ? Buffer.from(await resp.arrayBuffer()).toString("base64")
+        : await resp.text();
+    return parse(url, resp.status, resp.headers, text, options);
   }
 }

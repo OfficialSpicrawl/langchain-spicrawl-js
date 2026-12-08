@@ -13,11 +13,13 @@ afterEach(() => {
 });
 
 describe("SpicrawlScrapeTool", () => {
-  it("has a name, a description and a schema with url and js_render", () => {
+  it("has a name, a description and a schema with url and render", () => {
     const tool = new SpicrawlScrapeTool();
     expect(tool.name).toBe("spicrawl_scrape");
     expect(tool.description).toContain("markdown");
-    expect(Object.keys(tool.schema.shape)).toEqual(["url", "js_render"]);
+    expect(Object.keys(tool.schema.shape)).toEqual(
+      expect.arrayContaining(["url", "render", "format", "actions"]),
+    );
   });
 
   it("returns the page as markdown", async () => {
@@ -33,16 +35,48 @@ describe("SpicrawlScrapeTool", () => {
       main_content_only: true,
       url: "https://example.com/pricing",
       response_format: "markdown",
+      mode: "auto",
     });
   });
 
-  it("passes js_render to the API", async () => {
+  it("sends render as js_render, without mode=auto", async () => {
     const spy = mockFetch(page());
     await new SpicrawlScrapeTool().invoke({
       url: "https://example.com",
-      js_render: true,
+      render: true,
     });
     expect(sentBody(spy).js_render).toBe(true);
+    expect(sentBody(spy).mode).toBeUndefined();
+  });
+
+  it("maps actions onto the API's keyed shape", async () => {
+    const spy = mockFetch(page());
+    await new SpicrawlScrapeTool().invoke({
+      url: "https://example.com",
+      actions: [{ type: "click", selector: "#a", label: "more" }],
+    });
+    expect(sentBody(spy).actions).toEqual([
+      { click: { selector: "#a" }, label: "more" },
+    ]);
+  });
+
+  it("keeps screenshot bytes out of the text", async () => {
+    const envelope = {
+      content: "hi",
+      screenshots: [{ format: "png", data: "iVBORw0KGgo" }],
+    };
+    mockFetch(
+      page(JSON.stringify(envelope), { "content-type": "application/json" }),
+    );
+    const tool = new SpicrawlScrapeTool();
+    const msg = await tool.invoke({
+      type: "tool_call",
+      id: "1",
+      name: tool.name,
+      args: { url: "https://example.com", screenshot: true },
+    });
+    expect(msg.content).not.toContain("iVBORw0KGgo");
+    expect(msg.artifact.screenshots).toEqual(envelope.screenshots);
   });
 
   it("answers a tool call with a ToolMessage", async () => {
@@ -67,12 +101,12 @@ describe("SpicrawlScrapeTool", () => {
     expect(out).toContain("10 of 100");
   });
 
-  it("suggests js_render when the page is empty", async () => {
+  it("suggests render when the page is empty", async () => {
     mockFetch(page("  \n"));
     const out = await new SpicrawlScrapeTool().invoke({
       url: "https://example.com",
     });
-    expect(out).toContain("js_render=true");
+    expect(out).toContain("render=true");
   });
 
   it("throws a SpicrawlError the agent can read", async () => {

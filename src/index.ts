@@ -33,3 +33,4 @@ export {
   SpicrawlScrapeTool,
   type SpicrawlScrapeToolParams,
 } from "./tools.js";
+export { SpicrawlToolkit, type SpicrawlToolkitParams } from "./toolkit.js";
