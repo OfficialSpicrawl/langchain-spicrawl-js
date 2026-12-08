@@ -23,8 +23,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
-      - if: failure()
-        run: npx prettier --write src && git diff --no-color src
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

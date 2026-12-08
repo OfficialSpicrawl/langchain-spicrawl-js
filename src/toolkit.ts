@@ -385,7 +385,8 @@ const monitors: Spec[] = [
           monitorPath(args, "/changes?limit=1"),
         )) as { data?: { id?: string }[] };
         event = latest.data?.[0]?.id;
-        if (!event) throw new Error("This monitor has no change to review yet.");
+        if (!event)
+          throw new Error("This monitor has no change to review yet.");
       }
       return call(
         c,
