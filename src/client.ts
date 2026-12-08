@@ -26,6 +26,59 @@ export interface JobSearchResult {
 /** The `POST /v1/brand` response: `url`, `final_url`, `warnings`, `hints` and the sections asked for. */
 export type BrandResult = Record<string, unknown>;
 
+/** The `POST /v1/map` response. */
+export interface MapResult {
+  url: string;
+  links: { url: string; lastmod?: string; source?: string }[];
+  total: number;
+  truncated: boolean;
+  complete: boolean;
+  credits_charged: number;
+}
+
+/** Extra `POST /v1/map` fields, e.g. `{ limit: 500, include_paths: ["/docs/*"] }`. */
+export type MapParams = Record<string, unknown>;
+
+/** `POST /v1/crawl` fields besides `url`. `limit` (most pages) is required by the API. */
+export type CrawlParams = Record<string, unknown> & { limit: number };
+
+export interface CrawlStart {
+  id: string;
+  status: string;
+  url: string;
+  estimate_credits: number;
+}
+
+export interface CrawlStatus {
+  id: string;
+  status: "running" | "completed" | "cancelled" | "failed";
+  url: string;
+  counts: Record<string, number>;
+  truncated: boolean;
+  credits_used: number;
+  error: string | null;
+  [key: string]: unknown;
+}
+
+export interface CrawlPage {
+  url: string;
+  depth: number;
+  status: string;
+  reason: string | null;
+  target_status: number | null;
+  credits: number;
+  /** Set on `done` pages, until it is deleted 72 hours after the crawl. */
+  content?: string;
+  metadata?: Record<string, unknown>;
+  links?: string[];
+  [key: string]: unknown;
+}
+
+export interface CrawlPages {
+  data: CrawlPage[];
+  next_cursor: string | null;
+}
+
 export interface SpicrawlClientParams {
   /** Spicrawl API key. Defaults to the `SPICRAWL_API_KEY` environment variable. */
   apiKey?: string;
@@ -50,7 +103,8 @@ export interface ScrapeResult {
 
 /**
  * A failed API call. `code` is the API's stable error code (`ERR::FAMILY::NAME`) or one of
- * `TARGET_STATUS` (the site answered 4xx/5xx) and `CONNECTION` (no response).
+ * `TARGET_STATUS` (the site answered 4xx/5xx), `CONNECTION` (no response), `CRAWL_FAILED`,
+ * `CRAWL_CANCELLED` and `CRAWL_TIMEOUT`.
  */
 export class SpicrawlError extends Error {
   override name = "SpicrawlError";
@@ -175,7 +229,7 @@ function waitSeconds(
   return err.retryAfter <= MAX_RETRY_WAIT_S ? err.retryAfter : undefined;
 }
 
-/** Internal client for `POST /v1/scrape`, `/v1/jobs/search` and `/v1/brand`. Use the loaders and tools. */
+/** Internal client for `/v1/scrape`, `/v1/jobs/search`, `/v1/brand`, `/v1/map` and `/v1/crawl`. Use the loaders and tools. */
 export class SpicrawlClient {
   // true private field: the key never shows up in console.log, JSON.stringify or traces
   readonly #apiKey: string;
@@ -229,22 +283,90 @@ export class SpicrawlClient {
     return this.#json("/v1/brand", { url, include });
   }
 
+  /** The URLs of a site, from its sitemaps and the start page's links. */
+  async map(url: string, params: MapParams = {}): Promise<MapResult> {
+    const result = await this.#json("/v1/map", { ...params, url });
+    return result as unknown as MapResult;
+  }
+
+  /** Start a crawl. It runs in the background: see {@link SpicrawlClient.crawlWait}. */
+  async crawlStart(url: string, params: CrawlParams): Promise<CrawlStart> {
+    const result = await this.#json("/v1/crawl", { ...params, url });
+    return result as unknown as CrawlStart;
+  }
+
+  async crawlStatus(id: string): Promise<CrawlStatus> {
+    const result = await this.#json(`/v1/crawl/${encodeURIComponent(id)}`);
+    return result as unknown as CrawlStatus;
+  }
+
+  /** One page of a crawl's pages. Follow `next_cursor` until it is null. */
+  async crawlPages(
+    id: string,
+    query: { status?: string; limit?: number; cursor?: string } = {},
+  ): Promise<CrawlPages> {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) search.set(key, String(value));
+    }
+    const result = await this.#json(
+      `/v1/crawl/${encodeURIComponent(id)}/pages?${search}`,
+    );
+    return result as unknown as CrawlPages;
+  }
+
+  /** Stop a running crawl. The API answers 409 when it already finished. */
+  async crawlCancel(id: string): Promise<CrawlStatus> {
+    const path = `/v1/crawl/${encodeURIComponent(id)}/cancel`;
+    return (await this.#json(path, {})) as unknown as CrawlStatus;
+  }
+
+  /**
+   * Poll until the crawl leaves `running` or `timeoutMs` passes. A crawl still `running` in the
+   * answer timed out. A crawl this stops waiting for is cancelled, so it stops spending credits.
+   */
+  async crawlWait(
+    id: string,
+    timeoutMs: number,
+    pollMs: number,
+  ): Promise<CrawlStatus> {
+    const deadline = Date.now() + timeoutMs;
+    const cancel = () => this.crawlCancel(id).catch(() => undefined);
+    try {
+      for (;;) {
+        const status = await this.crawlStatus(id);
+        if (status.status !== "running") return status;
+        if (Date.now() >= deadline) {
+          await cancel();
+          return status;
+        }
+        await new Promise((resolve) => setTimeout(resolve, pollMs));
+      }
+    } catch (err) {
+      await cancel();
+      throw err;
+    }
+  }
+
+  /** POST `fields` as JSON, or GET when there are none. */
   async #json(
     path: string,
-    fields: Record<string, unknown>,
+    fields?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const body = Object.fromEntries(
-      Object.entries(fields).filter(
-        ([, v]) =>
-          v !== undefined &&
-          v !== null &&
-          v !== "" &&
-          !(Array.isArray(v) && v.length === 0),
-      ),
-    );
+    const body =
+      fields &&
+      Object.fromEntries(
+        Object.entries(fields).filter(
+          ([, v]) =>
+            v !== undefined &&
+            v !== null &&
+            v !== "" &&
+            !(Array.isArray(v) && v.length === 0),
+        ),
+      );
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.#postJson(path, body);
+        return await this.#request(path, body);
       } catch (err) {
         const wait =
           err instanceof SpicrawlError
@@ -256,20 +378,20 @@ export class SpicrawlClient {
     }
   }
 
-  async #postJson(
+  async #request(
     path: string,
-    body: Record<string, unknown>,
+    body?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     let resp: Response;
     try {
       resp = await fetch(`${this.baseUrl}${path}`, {
-        method: "POST",
+        method: body ? "POST" : "GET",
         headers: {
           Authorization: `Bearer ${this.#apiKey}`,
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify(body),
+        body: body && JSON.stringify(body),
         signal: AbortSignal.timeout(this.timeout),
       });
     } catch (cause) {

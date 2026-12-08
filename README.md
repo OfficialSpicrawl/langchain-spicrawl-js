@@ -12,6 +12,9 @@ optionally rendering JavaScript first. It is the TypeScript twin of the Python p
 | Tool | `SpicrawlJobSearchTool` | Let an agent search job postings (remote, region, skills, salary, ...) |
 | Tool | `SpicrawlBrandTool` | Let an agent get a site's logos, colors, fonts and social links |
 | Document loader | `SpicrawlJobsLoader` | Turn job-search results into `Document`s, one per posting |
+| Tool | `SpicrawlMapTool` | Let an agent list the URLs of a site |
+| Tool | `SpicrawlCrawlTool` | Let an agent read several pages of a site |
+| Document loader | `SpicrawlCrawlLoader` | Crawl a site into `Document`s, one per page |
 
 ## Installation
 
@@ -202,6 +205,44 @@ await new SpicrawlBrandTool().invoke({ url: "https://example.com", include: ["lo
 ```
 
 A brand call renders the page in a full browser and costs 8 credits.
+
+## Map and crawl
+
+`SpicrawlMapTool` lists a site's URLs without reading the pages. Arguments: `url`, `limit` (1 to 500,
+default 100), `include_paths` and `exclude_paths`. Each fetch it makes (the start page, each sitemap
+file) is billed as a scrape.
+
+`SpicrawlCrawlTool` follows a site's links and returns the pages as markdown. Arguments: `url`,
+`limit` (1 to 50, default 10), `include_paths` and `exclude_paths`. The content is cut to `maxChars`
+(30000), shared between the pages. You set `scrapeOptions`, `maxCredits`, `crawlTimeout` (default
+300000 ms) and `pollInterval` at construction.
+
+```typescript
+import { SpicrawlCrawlTool, SpicrawlMapTool } from "@spicrawl/langchain";
+
+await new SpicrawlMapTool().invoke({ url: "https://example.com", include_paths: ["/docs/*"] });
+await new SpicrawlCrawlTool({ maxCredits: 50 }).invoke({ url: "https://example.com/docs", limit: 5 });
+```
+
+`SpicrawlCrawlLoader` is for indexing: it starts a crawl, waits for it and yields every fetched page.
+
+```typescript
+import { SpicrawlCrawlLoader } from "@spicrawl/langchain";
+
+const docs = await new SpicrawlCrawlLoader("https://example.com/docs", {
+  limit: 100, // default 10
+  includePaths: ["/docs/*"],
+  maxCredits: 150,
+}).load();
+console.log(docs[0].metadata.source, docs[0].metadata.title);
+```
+
+It also takes `maxDepth`, `excludePaths`, `allowSubdomains`, `sitemap`, `ignoreQueryParams`,
+`scrapeOptions`, `crawlTimeout` (default 600000 ms) and `pollInterval`. A crawl that fails, is
+cancelled or times out throws a `SpicrawlError` (`CRAWL_FAILED`, `CRAWL_CANCELLED`, `CRAWL_TIMEOUT`);
+a timed-out crawl is cancelled first. A page costs 1 credit (3 with `js_render`), `robots.txt` and
+each sitemap file 1 each. You can have 2 crawls running at once. See
+[Map and crawl](https://docs.spicrawl.com/guides/crawl).
 
 ## Cost, retries and errors
 
