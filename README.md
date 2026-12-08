@@ -208,14 +208,15 @@ A brand call renders the page in a full browser and costs 8 credits.
 
 ## Map and crawl
 
-`SpicrawlMapTool` lists a site's URLs without reading the pages. Arguments: `url`, `limit` (1 to 500,
+`SpicrawlMapTool` lists a site's URLs without reading the pages. Arguments: `url`, `limit` (1 to 1000,
 default 100), `include_paths` and `exclude_paths`. Each fetch it makes (the start page, each sitemap
 file) is billed as a scrape.
 
 `SpicrawlCrawlTool` follows a site's links and returns the pages as markdown. Arguments: `url`,
 `limit` (1 to 50, default 10), `include_paths` and `exclude_paths`. The content is cut to `maxChars`
-(30000), shared between the pages. You set `scrapeOptions`, `maxCredits`, `crawlTimeout` (default
-300000 ms) and `pollInterval` at construction.
+(30000), shared between the pages. You set `scrapeOptions`, `maxCredits` (default 100), `crawlTimeout`
+(default 300000 ms) and `pollInterval` at construction. A crawl that does not complete returns the
+pages it finished, and throws only when it finished none.
 
 ```typescript
 import { SpicrawlCrawlTool, SpicrawlMapTool } from "@spicrawl/langchain";
@@ -239,8 +240,9 @@ console.log(docs[0].metadata.source, docs[0].metadata.title);
 
 It also takes `maxDepth`, `excludePaths`, `allowSubdomains`, `sitemap`, `ignoreQueryParams`,
 `scrapeOptions`, `crawlTimeout` (default 600000 ms) and `pollInterval`. A crawl that fails, is
-cancelled or times out throws a `SpicrawlError` (`CRAWL_FAILED`, `CRAWL_CANCELLED`, `CRAWL_TIMEOUT`);
-a timed-out crawl is cancelled first. A page costs 1 credit (3 with `js_render`), `robots.txt` and
+cancelled or times out throws a `SpicrawlError` (`CRAWL_FAILED`, `CRAWL_CANCELLED`,
+`CRAWL_TIMED_OUT`); a timed-out crawl is cancelled first. With `continueOnFailure: true` it logs that
+and loads the finished pages. A page costs 1 credit (3 with `js_render`), `robots.txt` and
 each sitemap file 1 each. You can have 2 crawls running at once. See
 [Map and crawl](https://docs.spicrawl.com/guides/crawl).
 
@@ -248,8 +250,9 @@ each sitemap file 1 each. You can have 2 crawls running at once. See
 
 - A plain fetch costs 1 credit and `js_render` costs 3. Failures cost 0. A cached result is billed at
   the price of the fetch that stored it. See [Credits](https://docs.spicrawl.com/credits).
-- Only errors the API marks `retryable` are retried, after `Retry-After`. A dropped connection is never
-  retried, because the scrape may already have run and been billed.
+- Errors the API marks `retryable` are retried, after `Retry-After`. A dropped connection on a request
+  that can bill is never retried, because it may already have run. Crawl status and page reads are
+  free, so they are also retried after a dropped connection or a bare 5xx.
 - A site that answers 4xx or 5xx (an access-denied page, a 404) throws a `SpicrawlError` with
   `code === "TARGET_STATUS"`; it is not returned as content.
 - Every `SpicrawlError` carries `code` (for example `ERR::LIMIT::RATE_LIMITED`), `status`, `retryable`

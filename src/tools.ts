@@ -2,7 +2,7 @@ import { StructuredTool, type ToolParams } from "@langchain/core/tools";
 import { z } from "zod";
 import {
   SpicrawlClient,
-  SpicrawlError,
+  crawlProblem,
   type CrawlPage,
   type JobSearchResult,
   type MapResult,
@@ -308,9 +308,9 @@ const mapSchema = z.object({
     .number()
     .int()
     .min(1)
-    .max(500)
+    .max(1000)
     .optional()
-    .describe("Most URLs to return, 1 to 500. Defaults to 100."),
+    .describe("Most URLs to return, 1 to 1000. Defaults to 100."),
   include_paths: pathPatterns("Keep only"),
   exclude_paths: pathPatterns("Drop"),
 });
@@ -399,7 +399,7 @@ export interface SpicrawlCrawlToolParams
   extends ToolParams, SpicrawlClientParams {
   /** `scrape_options` of every crawl, e.g. `{ js_render: true }`. */
   scrapeOptions?: ScrapeOptions;
-  /** Hard cap on the credits of one call (`max_credits`). Unset by default. */
+  /** Hard cap on the credits of one call (`max_credits`). Defaults to 100. */
   maxCredits?: number;
   /** Characters of page content returned, shared between the pages. Defaults to 30000. */
   maxChars?: number;
@@ -433,7 +433,8 @@ function pagesText(pages: CrawlPage[], maxChars: number): string {
  * ```
  *
  * Each page costs 1 credit (3 with `js_render`), plus 1 for `robots.txt` and for each sitemap
- * file. A crawl still running after `crawlTimeout` is cancelled and the pages it has are returned.
+ * file. A crawl still running after `crawlTimeout` is cancelled. A crawl that fails, is cancelled
+ * or times out returns the pages it finished, and throws only when it finished none.
  */
 export class SpicrawlCrawlTool extends StructuredTool<typeof crawlSchema> {
   static lc_name(): string {
@@ -452,7 +453,7 @@ export class SpicrawlCrawlTool extends StructuredTool<typeof crawlSchema> {
   }
 
   readonly scrapeOptions: ScrapeOptions;
-  readonly maxCredits?: number;
+  readonly maxCredits: number;
   readonly maxChars: number;
   readonly crawlTimeout: number;
   readonly pollInterval: number;
@@ -461,7 +462,7 @@ export class SpicrawlCrawlTool extends StructuredTool<typeof crawlSchema> {
   constructor(params: SpicrawlCrawlToolParams = {}) {
     super(params);
     this.scrapeOptions = { ...params.scrapeOptions };
-    this.maxCredits = params.maxCredits;
+    this.maxCredits = params.maxCredits ?? 100;
     this.maxChars = params.maxChars ?? 30_000;
     this.crawlTimeout = params.crawlTimeout ?? 300_000;
     this.pollInterval = params.pollInterval ?? 2_000;
@@ -481,26 +482,18 @@ export class SpicrawlCrawlTool extends StructuredTool<typeof crawlSchema> {
       this.crawlTimeout,
       this.pollInterval,
     );
-    if (crawl.status === "failed") {
-      throw new SpicrawlError(
-        `Crawl ${id} failed: ${crawl.error ?? "no page succeeded"}.`,
-        { code: "CRAWL_FAILED" },
-      );
+    const data: CrawlPage[] = [];
+    for await (const page of this.#client.crawlDonePages(id)) data.push(page);
+    const problem = crawlProblem(crawl);
+    if (data.length === 0) {
+      if (problem) throw problem;
+      return `The crawl read no pages. Crawl id: ${id}`;
     }
-    // ponytail: one read of up to `limit` pages; the API cuts it near 8 MiB, far above maxChars
-    const { data } = await this.#client.crawlPages(id, {
-      status: "done",
-      limit,
-    });
-    const notes = [`crawl ${id}: ${data.length} pages`];
-    if (crawl.status === "running") {
-      notes.push("timed out and was cancelled, so the result is partial");
-    } else if (crawl.status === "cancelled") {
-      notes.push("was cancelled, so the result is partial");
-    }
-    notes.push(`credits used: ${crawl.credits_used}`);
-    const footer = notes.join("; ");
-    if (data.length === 0) return footer;
-    return `${pagesText(data, this.maxChars)}\n\n${footer}`;
+    const parts = [pagesText(data, this.maxChars)];
+    if (problem) parts.push(`Partial result. ${problem.message}`);
+    parts.push(
+      `crawl ${id}: ${data.length} pages; credits used: ${crawl.credits_used}`,
+    );
+    return parts.join("\n\n");
   }
 }

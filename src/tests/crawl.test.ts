@@ -64,10 +64,10 @@ describe("SpicrawlMapTool", () => {
     expect(out).toContain("credits used: 2");
   });
 
-  it("rejects a limit above 500 before any request", async () => {
+  it("rejects a limit above 1000 before any request", async () => {
     const spy = mockFetch(ok({}));
     await expect(
-      new SpicrawlMapTool().invoke({ url: "https://a.com", limit: 501 }),
+      new SpicrawlMapTool().invoke({ url: "https://a.com", limit: 1001 }),
     ).rejects.toThrow();
     expect(spy).not.toHaveBeenCalled();
   });
@@ -114,8 +114,29 @@ describe("SpicrawlCrawlLoader", () => {
 
   it("cancels a crawl that times out", async () => {
     const spy = mockFetch(START, status("running"), status("cancelled"));
-    await expect(load(0)).rejects.toMatchObject({ code: "CRAWL_TIMEOUT" });
+    await expect(load(0)).rejects.toMatchObject({ code: "CRAWL_TIMED_OUT" });
     expect(spy.mock.calls[2][0]).toBe(`${API}/crawl/c1/cancel`);
+  });
+
+  it("retries a dropped connection and a bare 502 on reads", async () => {
+    const spy = mockFetch(
+      START,
+      new TypeError("fetch failed"),
+      new Response("bad gateway", { status: 502 }),
+      status("completed"),
+      pages(["https://example.com/a"]),
+    );
+    expect(await load()).toHaveLength(1);
+    expect(spy).toHaveBeenCalledTimes(5);
+  });
+
+  it("loads the finished pages with continueOnFailure", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockFetch(START, status("cancelled"), pages(["https://example.com/a"]));
+    const loader = new SpicrawlCrawlLoader("https://example.com", {
+      continueOnFailure: true,
+    });
+    expect(await loader.load()).toHaveLength(1);
   });
 
   it("cancels the crawl when polling fails", async () => {
@@ -142,6 +163,7 @@ describe("SpicrawlCrawlTool", () => {
     expect(sentBody(spy, 0)).toEqual({
       url: "https://example.com",
       limit: 10,
+      max_credits: 100,
       scrape_options: {},
     });
     expect(out).toContain("## https://example.com/b");
@@ -159,11 +181,11 @@ describe("SpicrawlCrawlTool", () => {
     const out = await new SpicrawlCrawlTool({ crawlTimeout: 0 }).invoke({
       url: "https://example.com",
     });
-    expect(out).toContain("result is partial");
+    expect(out).toContain("Partial result. Crawl c1 timed out");
   });
 
-  it("throws for a failed crawl", async () => {
-    mockFetch(START, status("failed", "robots.txt unreachable"));
+  it("throws for a failed crawl with no pages", async () => {
+    mockFetch(START, status("failed", "robots.txt unreachable"), pages([]));
     await expect(
       new SpicrawlCrawlTool().invoke({ url: "https://example.com" }),
     ).rejects.toThrow("robots.txt unreachable");

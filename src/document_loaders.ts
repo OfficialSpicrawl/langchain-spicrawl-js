@@ -3,6 +3,7 @@ import { BaseDocumentLoader } from "@langchain/core/document_loaders/base";
 import {
   SpicrawlClient,
   SpicrawlError,
+  crawlProblem,
   type CrawlPage,
   type CrawlParams,
   type JobPosting,
@@ -249,6 +250,8 @@ export interface SpicrawlCrawlLoaderParams extends SpicrawlClientParams {
    * `wait_for`, `timeout` and `links`.
    */
   scrapeOptions?: ScrapeOptions;
+  /** When the crawl does not complete, log it and load its finished pages instead of throwing. */
+  continueOnFailure?: boolean;
   /** Milliseconds to wait for the crawl before cancelling it. Defaults to 600000. */
   crawlTimeout?: number;
   /** Milliseconds between status checks. Defaults to 2000. */
@@ -287,8 +290,8 @@ function toCrawlDocument(page: CrawlPage, crawlId: string): Document {
  * ```
  *
  * The loader starts the crawl, waits for it to finish, then reads the `done` pages. It throws a
- * {@link SpicrawlError} with code `CRAWL_FAILED`, `CRAWL_CANCELLED` or `CRAWL_TIMEOUT` (the crawl
- * is cancelled first). The message holds the crawl id; pages are kept for 72 hours.
+ * {@link SpicrawlError} with code `CRAWL_FAILED`, `CRAWL_CANCELLED` or `CRAWL_TIMED_OUT` (the
+ * crawl is cancelled first), unless `continueOnFailure` is set. The message holds the crawl id.
  *
  * Metadata: `source`, `depth`, `target_status`, `credits_charged`, `crawl_id`, `links` (with
  * `scrapeOptions.links`) and what the page declares: `title`, `description`, `lang`, `canonical`.
@@ -296,6 +299,7 @@ function toCrawlDocument(page: CrawlPage, crawlId: string): Document {
 export class SpicrawlCrawlLoader extends BaseDocumentLoader {
   readonly url: string;
   readonly crawl: CrawlParams;
+  readonly continueOnFailure: boolean;
   readonly crawlTimeout: number;
   readonly pollInterval: number;
   readonly #client: SpicrawlClient;
@@ -314,6 +318,7 @@ export class SpicrawlCrawlLoader extends BaseDocumentLoader {
       max_credits: params.maxCredits,
       scrape_options: params.scrapeOptions,
     };
+    this.continueOnFailure = params.continueOnFailure ?? false;
     this.crawlTimeout = params.crawlTimeout ?? 600_000;
     this.pollInterval = params.pollInterval ?? 2_000;
     this.#client = new SpicrawlClient(params);
@@ -326,28 +331,14 @@ export class SpicrawlCrawlLoader extends BaseDocumentLoader {
       this.crawlTimeout,
       this.pollInterval,
     );
-    if (crawl.status !== "completed") {
-      let code = "CRAWL_FAILED";
-      let why = `failed: ${crawl.error ?? "no page succeeded"}`;
-      if (crawl.status === "running") {
-        code = "CRAWL_TIMEOUT";
-        why = "timed out and was cancelled";
-      } else if (crawl.status === "cancelled") {
-        code = "CRAWL_CANCELLED";
-        why = "was cancelled";
-      }
-      throw new SpicrawlError(`Crawl ${id} ${why}.`, { code });
+    const problem = crawlProblem(crawl);
+    if (problem) {
+      if (!this.continueOnFailure) throw problem;
+      console.warn(`Loading the finished pages only. ${problem.message}`);
     }
-    let cursor: string | undefined;
-    do {
-      const result = await this.#client.crawlPages(id, {
-        status: "done",
-        limit: 50,
-        cursor,
-      });
-      for (const page of result.data) yield toCrawlDocument(page, id);
-      cursor = result.next_cursor ?? undefined;
-    } while (cursor);
+    for await (const page of this.#client.crawlDonePages(id)) {
+      yield toCrawlDocument(page, id);
+    }
   }
 
   async load(): Promise<Document[]> {

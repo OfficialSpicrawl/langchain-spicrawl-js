@@ -51,7 +51,8 @@ export interface CrawlStart {
 
 export interface CrawlStatus {
   id: string;
-  status: "running" | "completed" | "cancelled" | "failed";
+  /** `timed_out` is set by `crawlWait`, not by the API. */
+  status: "running" | "completed" | "cancelled" | "failed" | "timed_out";
   url: string;
   counts: Record<string, number>;
   truncated: boolean;
@@ -104,7 +105,7 @@ export interface ScrapeResult {
 /**
  * A failed API call. `code` is the API's stable error code (`ERR::FAMILY::NAME`) or one of
  * `TARGET_STATUS` (the site answered 4xx/5xx), `CONNECTION` (no response), `CRAWL_FAILED`,
- * `CRAWL_CANCELLED` and `CRAWL_TIMEOUT`.
+ * `CRAWL_CANCELLED` and `CRAWL_TIMED_OUT`.
  */
 export class SpicrawlError extends Error {
   override name = "SpicrawlError";
@@ -214,15 +215,34 @@ function parse(url: string, status: number, headers: Headers, text: string) {
   return result;
 }
 
+/** The error for a crawl that did not complete, or `undefined`. */
+export function crawlProblem(crawl: CrawlStatus): SpicrawlError | undefined {
+  if (crawl.status === "completed") return undefined;
+  const reason = crawl.error ? `: ${crawl.error}` : "";
+  return new SpicrawlError(
+    `Crawl ${crawl.id} ${crawl.status.replace("_", " ")}${reason}`,
+    { code: `CRAWL_${crawl.status.toUpperCase()}` },
+  );
+}
+
+/** A read bills nothing, so a dropped connection or a bare gateway error can be asked again. */
+function failedRead(err: SpicrawlError): boolean {
+  return (
+    (err.code === undefined || err.code === "CONNECTION") &&
+    (err.status ?? 500) >= 500
+  );
+}
+
 /** Seconds to wait before retrying, or `undefined` to throw. */
 function waitSeconds(
   err: SpicrawlError,
   attempt: number,
   maxRetries: number,
+  retryable = err.retryable,
 ): number | undefined {
   // Only errors the server marks retryable are retried. They are refusals, billed 0, so a
   // retry cannot bill twice. A dropped connection is never retried: the scrape may have run.
-  if (attempt >= maxRetries || !err.retryable) return undefined;
+  if (attempt >= maxRetries || !retryable) return undefined;
   if (err.retryAfter === undefined) {
     return Math.min(0.5 * 2 ** attempt, 8) * (0.5 + Math.random() / 2);
   }
@@ -322,8 +342,9 @@ export class SpicrawlClient {
   }
 
   /**
-   * Poll until the crawl leaves `running` or `timeoutMs` passes. A crawl still `running` in the
-   * answer timed out. A crawl this stops waiting for is cancelled, so it stops spending credits.
+   * Poll until the crawl ends. A crawl still running after `timeoutMs` is cancelled, so it stops
+   * spending credits, and returned with the status `timed_out`. If polling itself fails, the crawl
+   * is cancelled too (best effort) and the error is thrown.
    */
   async crawlWait(
     id: string,
@@ -331,21 +352,39 @@ export class SpicrawlClient {
     pollMs: number,
   ): Promise<CrawlStatus> {
     const deadline = Date.now() + timeoutMs;
-    const cancel = () => this.crawlCancel(id).catch(() => undefined);
+    let crawl: CrawlStatus;
     try {
       for (;;) {
-        const status = await this.crawlStatus(id);
-        if (status.status !== "running") return status;
-        if (Date.now() >= deadline) {
-          await cancel();
-          return status;
-        }
+        crawl = await this.crawlStatus(id);
+        if (crawl.status !== "running") return crawl;
+        if (Date.now() >= deadline) break;
         await new Promise((resolve) => setTimeout(resolve, pollMs));
       }
     } catch (err) {
-      await cancel();
+      await this.crawlCancel(id).catch(() => undefined);
       throw err;
     }
+    try {
+      await this.crawlCancel(id);
+    } catch (err) {
+      if (!(err instanceof SpicrawlError) || err.status !== 409) throw err;
+      return this.crawlStatus(id); // it ended between the last poll and the cancel
+    }
+    return { ...crawl, status: "timed_out" };
+  }
+
+  /** Every `done` page of a crawl, following `next_cursor`. */
+  async *crawlDonePages(id: string): AsyncGenerator<CrawlPage> {
+    let cursor: string | undefined;
+    do {
+      const result = await this.crawlPages(id, {
+        status: "done",
+        limit: 50,
+        cursor,
+      });
+      yield* result.data;
+      cursor = result.next_cursor ?? undefined;
+    } while (cursor);
   }
 
   /** POST `fields` as JSON, or GET when there are none. */
@@ -370,7 +409,12 @@ export class SpicrawlClient {
       } catch (err) {
         const wait =
           err instanceof SpicrawlError
-            ? waitSeconds(err, attempt, this.maxRetries)
+            ? waitSeconds(
+                err,
+                attempt,
+                this.maxRetries,
+                err.retryable || (!body && failedRead(err)),
+              )
             : undefined;
         if (wait === undefined) throw err;
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
@@ -383,6 +427,7 @@ export class SpicrawlClient {
     body?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     let resp: Response;
+    let text: string;
     try {
       resp = await fetch(`${this.baseUrl}${path}`, {
         method: body ? "POST" : "GET",
@@ -394,13 +439,13 @@ export class SpicrawlClient {
         body: body && JSON.stringify(body),
         signal: AbortSignal.timeout(this.timeout),
       });
+      text = await resp.text();
     } catch (cause) {
       throw new SpicrawlError(
         `Could not reach Spicrawl: ${cause instanceof Error ? cause.message : String(cause)}`,
         { code: "CONNECTION", cause },
       );
     }
-    const text = await resp.text();
     if (!resp.ok) throw problem(resp.status, resp.headers, text);
     try {
       return JSON.parse(text) as Record<string, unknown>;
