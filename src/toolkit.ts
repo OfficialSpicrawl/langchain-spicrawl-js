@@ -910,24 +910,23 @@ export class SpicrawlToolkit extends BaseToolkit {
       new SpicrawlJobSearchTool(params),
       new SpicrawlBrandTool(params),
       new SpicrawlMapTool(params),
-      ...allowed.map(
-        (spec) =>
-          tool(
-            async (args: Args) => {
-              const result = await spec.run(client, args);
-              if (typeof result !== "string") {
-                return jsonOutput(result, maxChars);
-              }
-              return result.length > maxChars
-                ? `${result.slice(0, maxChars)}\n[truncated]`
-                : result;
-            },
-            {
-              name: spec.name,
-              description: spec.description,
-              schema: z.object(spec.shape),
-            },
-          ),
+      ...allowed.map((spec) =>
+        tool(
+          async (args: Args) => {
+            const result = await spec.run(client, args);
+            if (typeof result !== "string") {
+              return jsonOutput(result, maxChars);
+            }
+            return result.length > maxChars
+              ? `${result.slice(0, maxChars)}\n[truncated]`
+              : result;
+          },
+          {
+            name: spec.name,
+            description: spec.description,
+            schema: z.object(spec.shape),
+          },
+        ),
       ),
     ];
   }
