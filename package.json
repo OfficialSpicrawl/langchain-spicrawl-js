@@ -1,6 +1,6 @@
 {
   "name": "@spicrawl/langchain",
-  "version": "0.0.2",
+  "version": "0.0.1",
   "description": "Spicrawl integration for LangChain.js: a document loader and an agent tool that read web pages as markdown",
   "author": "Spicrawl",
   "license": "MIT",
