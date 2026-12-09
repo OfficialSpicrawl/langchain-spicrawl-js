@@ -49,6 +49,16 @@ describe("SpicrawlScrapeTool", () => {
     expect(sentBody(spy).mode).toBeUndefined();
   });
 
+  it("turns render on, not auto, for browser-only options", async () => {
+    const spy = mockFetch(page());
+    const tool = new SpicrawlScrapeTool();
+    await tool.invoke({ url: "https://example.com", wait_for: ".x" });
+    expect(sentBody(spy).js_render).toBe(true);
+    expect(sentBody(spy).mode).toBeUndefined();
+    await tool.invoke({ url: "https://example.com", wait_for: ".x", render: false });
+    expect(sentBody(spy).js_render).toBe(false);
+  });
+
   it("maps actions onto the API's keyed shape", async () => {
     const spy = mockFetch(page());
     await new SpicrawlScrapeTool().invoke({
