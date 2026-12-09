@@ -52,7 +52,7 @@ function toDocument(result: ScrapeResult): Document {
  * import { SpicrawlLoader } from "@spicrawl/langchain";
  *
  * const loader = new SpicrawlLoader(["https://example.com", "https://example.org"], {
- *   scrapeOptions: { wait_for: ".content" },
+ *   scrapeOptions: { mode: "auto", wait_for: ".content" },
  * });
  * const docs = await loader.load();
  * console.log(docs[0].pageContent, docs[0].metadata);

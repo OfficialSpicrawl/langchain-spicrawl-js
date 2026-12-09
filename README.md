@@ -50,11 +50,13 @@ console.log(docs[0].metadata);
 
 `lazyLoad()` yields documents one by one. Pages built by JavaScript need no setting: with no engine options the
 loader runs `mode=auto`, a plain fetch, then JavaScript rendering, then a full browser. Any other
-`POST /v1/scrape` option goes in `scrapeOptions`:
+`POST /v1/scrape` option goes in `scrapeOptions`. Browser-only options such as `wait_for`,
+`actions` or `screenshot` are refused with 400 unless you also set `mode: "auto"` (which climbs
+only as far as needed) or `js_render: true`:
 
 ```typescript
 const loader = new SpicrawlLoader("https://example.com/pricing", {
-  scrapeOptions: { wait_for: ".plans", exclude_tags: ["nav", "footer"] },
+  scrapeOptions: { mode: "auto", wait_for: ".plans", exclude_tags: ["nav", "footer"] },
   continueOnFailure: true, // log and skip a URL that fails instead of throwing
 });
 
