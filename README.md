@@ -2,7 +2,7 @@
 
 [LangChain.js](https://docs.langchain.com/oss/javascript/langchain/overview) integration for
 [Spicrawl](https://docs.spicrawl.com), a web scraping API that returns any URL as clean markdown,
-optionally rendering JavaScript first. It is the TypeScript twin of the Python package
+rendering JavaScript when the page needs it. It is the TypeScript twin of the Python package
 [`langchain-spicrawl`](https://pypi.org/project/langchain-spicrawl/).
 
 | Component | Class | Use it to |
@@ -48,12 +48,13 @@ console.log(docs[0].metadata);
 // }
 ```
 
-`lazyLoad()` yields documents one by one. A page that needs JavaScript, or any other
-`POST /v1/scrape` option, goes in `scrapeOptions`:
+`lazyLoad()` yields documents one by one. Pages built by JavaScript need no setting: with no engine options the
+loader runs `mode=auto`, a plain fetch, then JavaScript rendering, then a full browser. Any other
+`POST /v1/scrape` option goes in `scrapeOptions`:
 
 ```typescript
 const loader = new SpicrawlLoader("https://example.com/pricing", {
-  scrapeOptions: { js_render: true, wait_for: ".plans", exclude_tags: ["nav", "footer"] },
+  scrapeOptions: { wait_for: ".plans", exclude_tags: ["nav", "footer"] },
   continueOnFailure: true, // log and skip a URL that fails instead of throwing
 });
 
@@ -137,8 +138,9 @@ await tool.invoke({ url: "https://example.com" });
 
 The model's arguments are those of the Spicrawl MCP server's scrape tool: `url`, `render`, `format`,
 `extract`, `links`, `screenshot`, `actions`, `session_id`, `method`, `body` and the rest of
-`POST /v1/scrape`. Without `render` it runs `mode=auto`, which escalates from a plain fetch to a
-browser as needed and bills the step that returned the page. Screenshots and PDFs come back as the
+`POST /v1/scrape`. Without `render` it runs `mode=auto`: a plain fetch, then JavaScript rendering, then a full browser,
+climbing only when the step before was blocked or empty, and billing the step that returned the page.
+`render: false` forces a plain fetch; `render: true` forces JavaScript rendering. Screenshots and PDFs come back as the
 `ToolMessage`'s `artifact`. You fix the rest at construction:
 
 | Parameter | Default | Meaning |
@@ -282,7 +284,9 @@ the toolkit. The API key needs the scope of each feature; filter the list to giv
 
 ## Cost, retries and errors
 
-- A plain fetch costs 1 credit and `js_render` costs 3. Failures cost 0. A cached result is billed at
+- With no engine options a scrape runs `mode=auto`: a fetch costs 1 credit, JavaScript rendering 1
+  and a full browser 2, and only the step that returned the page is billed. `js_render: true` forces
+  JavaScript rendering and costs 3; `js_render: false` forces a plain fetch. Failures cost 0. A cached result is billed at
   the price of the fetch that stored it. See [Credits](https://docs.spicrawl.com/credits).
 - Errors the API marks `retryable` are retried, after `Retry-After`. A dropped connection on a request
   that can bill is never retried, because it may already have run. Crawl status and page reads are
