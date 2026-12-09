@@ -52,7 +52,7 @@ function toDocument(result: ScrapeResult): Document {
  * import { SpicrawlLoader } from "@spicrawl/langchain";
  *
  * const loader = new SpicrawlLoader(["https://example.com", "https://example.org"], {
- *   scrapeOptions: { mode: "auto", wait_for: ".content" },
+ *   scrapeOptions: { js_render: true, wait_for: ".content" },
  * });
  * const docs = await loader.load();
  * console.log(docs[0].pageContent, docs[0].metadata);
@@ -61,7 +61,8 @@ function toDocument(result: ScrapeResult): Document {
  * With no engine options a page runs `mode=auto`: a plain fetch, then JavaScript rendering, then a
  * full browser, only when the step before was blocked or empty. It costs 1 credit for a fetch, 1 for
  * JavaScript and 2 for a full browser; failures cost 0. `js_render: false` forces a plain fetch and
- * `js_render: true` forces JavaScript rendering at 3 credits. Pages are fetched one after the other; for
+ * `js_render: true` forces JavaScript rendering (1 credit), for a page that loads part of its
+ * content with scripts. Pages are fetched one after the other; for
  * thousands of URLs use the Spicrawl batch API.
  *
  * Metadata keys (the same as in the Python package): `source` (the URL you passed), `title`
