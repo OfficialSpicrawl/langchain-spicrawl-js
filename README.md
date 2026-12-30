@@ -1,5 +1,8 @@
 # @spicrawl/langchain
 
+[![npm version](https://img.shields.io/npm/v/@spicrawl/langchain.svg)](https://www.npmjs.com/package/@spicrawl/langchain)
+[![npm downloads](https://img.shields.io/npm/dm/@spicrawl/langchain.svg)](https://www.npmjs.com/package/@spicrawl/langchain)
+
 [LangChain.js](https://docs.langchain.com/oss/javascript/langchain/overview) integration for
 [Spicrawl](https://docs.spicrawl.com), a web scraping API that returns any URL as clean markdown,
 rendering JavaScript when the page needs it. It is the TypeScript twin of the Python package
